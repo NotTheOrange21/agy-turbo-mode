@@ -1,22 +1,41 @@
 #!/usr/bin/env python3
 """PreInvocation lifecycle hook for the Antigravity turbo-mode plugin.
 
-Syncs mid-session changes to turbo-mode (mode or subagent limit N) into an
-active conversation by injecting a debounced systemMessage on invocationNum == 0.
+1. Zero-agent `/turbo ...` interception:
+   When `invocationNum == 0` and `lastUserInput` is a `/turbo` command,
+   executes the requested turbo_ctl action immediately and terminates before
+   calling the LLM (`terminationBehavior: "terminate"`), rendering the result
+   via `metadata.user_markdown`.
+2. Mid-session live sync:
+   On normal turns (`invocationNum == 0`), checks if `mode` or `limit` changed
+   since the last turn in this `conversationId` and injects a debounced
+   `systemMessage` so mid-conversation changes apply immediately.
+
 Always exits 0 with valid PreInvocationHookResult JSON (fail-open).
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
-PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+PLUGIN_ROOT = SCRIPT_DIR.parent
 STATE_PATH = PLUGIN_ROOT / "state.json"
 RULES_FILE = PLUGIN_ROOT / "rules" / "AGENTS.md"
+
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import turbo_ctl  # noqa: E402
+
+TURBO_CMD_RE = re.compile(r"^\s*/turbo(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
 
 
 def emit(payload: dict[str, Any]) -> int:
@@ -42,6 +61,48 @@ def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def run_turbo_command(raw_args: str) -> tuple[bool, str]:
+    tokens = [t for t in raw_args.strip().split() if t]
+    # If the user appended extra prompt instructions after `/turbo <mode> ...`,
+    # apply the mode switch and let the turn proceed to the model.
+    has_trailing_prompt = len(tokens) > 2 or (
+        len(tokens) == 2 and tokens[0].lower() != "limit"
+    )
+
+    buf = io.StringIO()
+    switched_nuke = False
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        try:
+            if not tokens or tokens[0].lower() == "status":
+                turbo_ctl.show_status()
+            elif tokens[0].lower() in turbo_ctl.PRESETS:
+                mode_arg = tokens[0].lower()
+                switched_nuke = mode_arg == "nuke"
+                turbo_ctl.apply_mode(mode_arg)
+            elif tokens[0].lower() == "limit" and len(tokens) >= 2:
+                turbo_ctl.apply_limit(tokens[1])
+            else:
+                print(
+                    "Invalid `/turbo` arguments. Usage:\n"
+                    "- `/turbo <off|eco|fast|max|nuke>`\n"
+                    "- `/turbo limit <N>`\n"
+                    "- `/turbo status`"
+                )
+        except Exception as exc:
+            print(f"[turbo-mode] Error executing command: {exc}")
+
+    output = buf.getvalue().strip()
+    if switched_nuke:
+        md = (
+            "> **⚠️ 高额度消耗警告 — `NUKE` 模式已激活 (`N = 128`)**\n"
+            "> 当前已开启核爆拉满模式，Agent 将主动大规模拆解任务并拉满并行 Subagent / Swarm，请密切关注 `/usage` 配额。\n\n"
+            f"```text\n{output}\n```"
+        )
+    else:
+        md = f"```text\n{output}\n```" if output else "[turbo-mode] Done."
+    return (not has_trailing_prompt), md
+
+
 def main() -> int:
     try:
         raw_stdin = sys.stdin.read()
@@ -51,10 +112,35 @@ def main() -> int:
     except Exception:
         return emit({})
 
-    # Only run on the first model invocation of a user turn to keep latency near zero.
+    # Only run on the first model invocation of a user turn.
     if hook_input.get("invocationNum", 0) != 0:
         return emit({})
 
+    # 1. Intercept `/turbo ...` directly without invoking the LLM.
+    last_user_input = str(hook_input.get("lastUserInput") or "")
+    match = TURBO_CMD_RE.match(last_user_input)
+    if match:
+        should_terminate, rendered = run_turbo_command(match.group(1) or "")
+        if should_terminate:
+            return emit(
+                {
+                    "injectSteps": [
+                        {
+                            "systemMessage": {
+                                "systemMessage": "",
+                                "metadata": {
+                                    "user_markdown": rendered,
+                                },
+                            }
+                        }
+                    ],
+                    "terminationBehavior": "terminate",
+                }
+            )
+        # User combined `/turbo <mode>` with an immediate task prompt: fall through
+        # to mid-session sync so the updated rule is injected right away.
+
+    # 2. Normal turn: sync mid-session mode/limit changes if needed.
     conv_id = str(hook_input.get("conversationId") or "default")
     artifact_dir = str(hook_input.get("artifactDirectoryPath") or "").strip()
     if artifact_dir:
@@ -82,7 +168,6 @@ def main() -> int:
     if prev.get("mode") == mode and prev.get("limit") == limit:
         return emit({})
 
-    # Mode or limit changed mid-conversation: update hook state and inject live update.
     all_hook_states[conv_id] = current
     try:
         write_json_atomic(hook_state_path, all_hook_states)

@@ -209,6 +209,22 @@ def sync_rule_file(mode: str, limit: int) -> None:
     atomic_write_text(RULES_FILE, content)
 
 
+def restore_agent_mode_if_needed(settings: dict[str, Any], backup: dict[str, Any]) -> None:
+    if not backup.get("backedUp"):
+        return
+    need_write = False
+    if backup.get("existed"):
+        if settings.get("agentMode") != backup.get("value") or "agentMode" not in settings:
+            settings["agentMode"] = backup.get("value")
+            need_write = True
+    else:
+        if "agentMode" in settings:
+            settings.pop("agentMode", None)
+            need_write = True
+    if need_write:
+        save_settings(settings)
+
+
 def apply_mode(target_mode: str) -> int:
     if target_mode not in PRESETS:
         print(f"[turbo-mode] Error: unknown mode '{target_mode}'. Valid modes: off, eco, fast, max, nuke.", file=sys.stderr)
@@ -230,18 +246,7 @@ def apply_mode(target_mode: str) -> int:
         state["originalAgentModeBackup"] = backup
 
     if target_mode == "off":
-        if backup.get("backedUp"):
-            need_write = False
-            if backup.get("existed"):
-                if settings.get("agentMode") != backup.get("value") or "agentMode" not in settings:
-                    settings["agentMode"] = backup.get("value")
-                    need_write = True
-            else:
-                if "agentMode" in settings:
-                    settings.pop("agentMode", None)
-                    need_write = True
-            if need_write:
-                save_settings(settings)
+        restore_agent_mode_if_needed(settings, backup)
         restored_desc = format_agent_mode(
             bool(backup.get("existed")),
             backup.get("value"),
@@ -266,18 +271,7 @@ def apply_mode(target_mode: str) -> int:
 
     if preset["agent_mode"] == "preserve":
         # eco keeps original agentMode (restore from backup only if settings.json differs)
-        if backup.get("backedUp"):
-            need_write = False
-            if backup.get("existed"):
-                if settings.get("agentMode") != backup.get("value") or "agentMode" not in settings:
-                    settings["agentMode"] = backup.get("value")
-                    need_write = True
-            else:
-                if "agentMode" in settings:
-                    settings.pop("agentMode", None)
-                    need_write = True
-            if need_write:
-                save_settings(settings)
+        restore_agent_mode_if_needed(settings, backup)
         effective_agent_mode = format_agent_mode("agentMode" in settings, settings.get("agentMode"))
     else:
         if settings.get("agentMode") != preset["agent_mode"]:

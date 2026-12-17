@@ -50,7 +50,9 @@ If a user asks you (`agy`) to install this plugin from GitHub, follow these step
 
 1. **Isolated Rule File**: Active directives and dynamic limit `N` are written only to `<plugin-dir>/rules/AGENTS.md` (removed in `off` mode). Your global `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, and `~/.gemini/config/AGENTS.md` are never modified.
 2. **Lossless `agentMode` Backup**: On the first transition from `off` to any other mode, your existing `agentMode` state (including whether the key existed at all) in `~/.gemini/antigravity-cli/settings.json` is backed up to `<plugin-dir>/state.json` and restored identically on `/turbo off`.
-3. **Mid-Session Live Sync (`hooks.json`)**: Because native `agy` `settings.json` has no built-in `maxSubagents` key, a lightweight `PreInvocation` hook (`scripts/turbo_hook.py`) detects mode or limit changes made mid-conversation and injects a one-time `systemMessage` update on the next turn.
+3. **Zero-Agent Direct Switching & Live Sync (`hooks.json`)**:
+   - Typing `/turbo <mode>`, `/turbo limit <N>`, or `/turbo status` is intercepted directly by the `PreInvocation` hook (`scripts/turbo_hook.py`) **before** calling the LLM (`0` tokens, instant local update + `terminationBehavior: "terminate"`), while `skills/turbo/SKILL.md` keeps `/turbo` in the slash menu and acts as a fallback.
+   - Because native `agy` `settings.json` has no built-in `maxSubagents` key, `PreInvocation` also detects mode or limit changes made mid-conversation and injects a one-time `systemMessage` update on the next turn.
 
 ---
 
