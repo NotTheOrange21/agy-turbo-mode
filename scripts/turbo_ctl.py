@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Controller for the Antigravity turbo-mode plugin.
+
+Manages preset modes (off, eco, fast, max, nuke), custom subagent concurrency
+limits, lossless backup/restore of `agentMode` in ~/.gemini/antigravity-cli/settings.json,
+and the plugin-scoped independent rule file `rules/AGENTS.md`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+STATE_PATH = PLUGIN_ROOT / "state.json"
+RULES_DIR = PLUGIN_ROOT / "rules"
+RULES_FILE = RULES_DIR / "AGENTS.md"
+SETTINGS_PATH = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+
+PRESETS: dict[str, dict[str, Any]] = {
+    "off": {
+        "default_limit": 0,
+        "agent_mode": None,  # restore original
+        "label": "OFF (Disabled)",
+        "summary": "禁用独立并发规则文件，并将 agentMode 恢复为开启前的原始设置。",
+    },
+    "eco": {
+        "default_limit": 4,
+        "agent_mode": "preserve",  # keep/restore original agentMode
+        "label": "ECO (省额度)",
+        "summary": "保留原始 agentMode 不变；仅在任务存在明显独立子模块时，才最多并行启动 N 个后台 subagent。",
+    },
+    "fast": {
+        "default_limit": 16,
+        "agent_mode": "auto",
+        "label": "FAST (日常加速)",
+        "summary": "将 agentMode 切换为 auto；主动拆解独立工作流，最多并行启动 N 个后台 subagent 以加快进度。",
+    },
+    "max": {
+        "default_limit": 32,
+        "agent_mode": "auto",
+        "label": "MAX (高并发)",
+        "summary": "将 agentMode 切换为 auto；在保证质量的前提下，积极利用最多 N 个并行后台 subagent 或 /swarm 推进多文件与复杂任务。",
+    },
+    "nuke": {
+        "default_limit": 128,
+        "agent_mode": "auto",
+        "label": "NUKE (核爆拉满)",
+        "summary": "将 agentMode 切换为 auto；无须等待明确要求，只要有益就尽可能彻底拆解任务，拉满最多 N 个并行后台 subagent 或 /swarm 全速推进。",
+    },
+}
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp_path.write_text(content, encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def read_json_file(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+    if not path.exists():
+        return dict(default)
+    try:
+        raw = path.read_text(encoding="utf-8-sig").strip()
+        if not raw:
+            return dict(default)
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return parsed
+    except (OSError, json.JSONDecodeError):
+        pass
+    return dict(default)
+
+
+def write_json_file(path: Path, data: dict[str, Any]) -> None:
+    atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def default_state() -> dict[str, Any]:
+    return {
+        "mode": "off",
+        "limit": 0,
+        "originalAgentModeBackup": {
+            "backedUp": False,
+            "existed": False,
+            "value": None,
+        },
+        "nativeSubagentConfigSupported": False,
+        "nativeEnforcementNote": (
+            "agy settings.json supports agentMode but has no native subagent "
+            "concurrency key; limit N is enforced via rules/AGENTS.md and PreInvocation hook."
+        ),
+        "updatedAt": utc_now_iso(),
+    }
+
+
+def load_state() -> dict[str, Any]:
+    state = read_json_file(STATE_PATH, default_state())
+    if state.get("mode") not in PRESETS:
+        state["mode"] = "off"
+    if not isinstance(state.get("limit"), int) or state["limit"] < 0:
+        state["limit"] = 0
+    backup = state.get("originalAgentModeBackup")
+    if not isinstance(backup, dict):
+        state["originalAgentModeBackup"] = {
+            "backedUp": False,
+            "existed": False,
+            "value": None,
+        }
+    return state
+
+
+def save_state(state: dict[str, Any]) -> None:
+    state["updatedAt"] = utc_now_iso()
+    write_json_file(STATE_PATH, state)
+
+
+def load_settings() -> dict[str, Any]:
+    return read_json_file(SETTINGS_PATH, {})
+
+
+def save_settings(settings: dict[str, Any]) -> None:
+    write_json_file(SETTINGS_PATH, settings)
+
+
+def format_agent_mode(existed: bool, value: Any) -> str:
+    if not existed:
+        return "(unset / default)"
+    if value == "":
+        return '"" (default)'
+    return repr(value) if not isinstance(value, str) else f'"{value}"'
+
+
+def render_rule_markdown(mode: str, limit: int) -> str:
+    if mode == "eco":
+        directive = (
+            f"- **Execution Strategy (Eco / Quota-Saver)**: Conserve model and quota usage.\n"
+            f"- **Subagent Concurrency**: Do **NOT** spawn background subagents for simple, sequential, or tightly coupled tasks. "
+            f"Only spawn parallel background subagents (`invoke_subagent` / `run_workflow`) when the task contains clearly independent submodules.\n"
+            f"- **Strict Parallel Cap**: Never run more than **{limit}** parallel background subagents at the same time."
+        )
+    elif mode == "fast":
+        directive = (
+            f"- **Execution Strategy (Fast / Daily Acceleration)**: Proactively decompose independent workstreams (research, editing disjoint modules, verification) to accelerate completion.\n"
+            f"- **Subagent Concurrency**: Actively launch parallel background subagents (`invoke_subagent` / `run_workflow`) for independent pieces.\n"
+            f"- **Strict Parallel Cap**: Run up to **{limit}** parallel background subagents concurrently (never exceed **{limit}**)."
+        )
+    elif mode == "max":
+        directive = (
+            f"- **Execution Strategy (Max / High Concurrency)**: While preserving code quality, correctness, and clean ownership boundaries, aggressively parallelize multi-file and complex tasks.\n"
+            f"- **Subagent & Swarm Concurrency**: Actively leverage up to **{limit}** parallel background subagents (`invoke_subagent` / `run_workflow`) or `/swarm` workers for independent files, modules, and verification.\n"
+            f"- **Strict Parallel Cap**: Keep active parallel background subagents / swarm workers within **{limit}**."
+        )
+    elif mode == "nuke":
+        directive = (
+            f"- **Execution Strategy (Nuke / Full-Throttle Parallelism)**: Without waiting for explicit user prompting, thoroughly decompose any task whenever parallelization is beneficial.\n"
+            f"- **Subagent & Swarm Concurrency**: Maximize throughput by fanning out up to **{limit}** parallel background subagents (`invoke_subagent` / `run_workflow`) or `/swarm` workers across independent modules, investigations, edits, and checks.\n"
+            f"- **Strict Parallel Cap**: Maximum concurrent subagents / workers allowed is **{limit}**."
+        )
+    else:
+        return ""
+
+    return (
+        "# Turbo Mode — Active Concurrency Policy\n\n"
+        "> Managed automatically by the `turbo-mode` plugin (`rules/AGENTS.md`). "
+        "Do not edit manually; use `/turbo` to change modes or limits.\n\n"
+        f"- **Active Mode**: `{mode}` ({PRESETS[mode]['label']})\n"
+        f"- **Max Parallel Subagents (`N`)**: `{limit}`\n"
+        f"- **Enforcement**: Soft-constrained via this isolated rule file and `PreInvocation` state sync "
+        f"(native `agy` `settings.json` has no built-in subagent concurrency limit key).\n\n"
+        "## Directives\n\n"
+        f"{directive}\n"
+    )
+
+
+def sync_rule_file(mode: str, limit: int) -> None:
+    if mode == "off":
+        if RULES_FILE.exists():
+            RULES_FILE.unlink()
+        if RULES_DIR.exists():
+            try:
+                if not any(RULES_DIR.iterdir()):
+                    RULES_DIR.rmdir()
+            except OSError:
+                pass
+        return
+
+    content = render_rule_markdown(mode, limit)
+    atomic_write_text(RULES_FILE, content)
+
+
+def apply_mode(target_mode: str) -> int:
+    if target_mode not in PRESETS:
+        print(f"[turbo-mode] Error: unknown mode '{target_mode}'. Valid modes: off, eco, fast, max, nuke.", file=sys.stderr)
+        return 2
+
+    state = load_state()
+    prev_mode = state["mode"]
+    settings = load_settings()
+    backup = state["originalAgentModeBackup"]
+
+    # Back up original agentMode ONLY on the first transition from off -> non-off.
+    if prev_mode == "off" and target_mode != "off" and not backup.get("backedUp"):
+        existed = "agentMode" in settings
+        backup = {
+            "backedUp": True,
+            "existed": existed,
+            "value": settings.get("agentMode") if existed else None,
+        }
+        state["originalAgentModeBackup"] = backup
+
+    if target_mode == "off":
+        if backup.get("backedUp"):
+            need_write = False
+            if backup.get("existed"):
+                if settings.get("agentMode") != backup.get("value") or "agentMode" not in settings:
+                    settings["agentMode"] = backup.get("value")
+                    need_write = True
+            else:
+                if "agentMode" in settings:
+                    settings.pop("agentMode", None)
+                    need_write = True
+            if need_write:
+                save_settings(settings)
+        restored_desc = format_agent_mode(
+            bool(backup.get("existed")),
+            backup.get("value"),
+        )
+        state["mode"] = "off"
+        state["limit"] = 0
+        state["originalAgentModeBackup"] = {
+            "backedUp": False,
+            "existed": False,
+            "value": None,
+        }
+        save_state(state)
+        sync_rule_file("off", 0)
+
+        print(f"[turbo-mode] Mode switched: {prev_mode} -> off")
+        print(f"[turbo-mode] Rule file removed: {RULES_FILE}")
+        print(f"[turbo-mode] agentMode restored to: {restored_desc}")
+        return 0
+
+    preset = PRESETS[target_mode]
+    limit = int(preset["default_limit"])
+
+    if preset["agent_mode"] == "preserve":
+        # eco keeps original agentMode (restore from backup only if settings.json differs)
+        if backup.get("backedUp"):
+            need_write = False
+            if backup.get("existed"):
+                if settings.get("agentMode") != backup.get("value") or "agentMode" not in settings:
+                    settings["agentMode"] = backup.get("value")
+                    need_write = True
+            else:
+                if "agentMode" in settings:
+                    settings.pop("agentMode", None)
+                    need_write = True
+            if need_write:
+                save_settings(settings)
+        effective_agent_mode = format_agent_mode("agentMode" in settings, settings.get("agentMode"))
+    else:
+        if settings.get("agentMode") != preset["agent_mode"]:
+            settings["agentMode"] = preset["agent_mode"]
+            save_settings(settings)
+        effective_agent_mode = format_agent_mode(True, preset["agent_mode"])
+
+    state["mode"] = target_mode
+    state["limit"] = limit
+    save_state(state)
+    sync_rule_file(target_mode, limit)
+
+    if target_mode == "nuke":
+        print("=" * 72)
+        print("[WARNING / 高额度消耗警告] TURBO MODE: NUKE ACTIVATED (Limit = 128)")
+        print("当前已开启核爆拉满模式，Agent 将主动大规模拆解任务并拉满并行 Subagent / Swarm，")
+        print("这会显著加速模型额度与 AI Credits 消耗！请密切关注 /usage 配额。")
+        print("=" * 72)
+
+    print(f"[turbo-mode] Mode switched: {prev_mode} -> {target_mode} ({preset['label']})")
+    print(f"[turbo-mode] Max parallel subagents (N): {limit}")
+    print(f"[turbo-mode] Current agentMode: {effective_agent_mode}")
+    print(f"[turbo-mode] Backed-up original agentMode: {format_agent_mode(bool(backup.get('existed')), backup.get('value'))}")
+    print(f"[turbo-mode] Independent rule file updated: {RULES_FILE}")
+    return 0
+
+
+def apply_limit(limit_raw: str) -> int:
+    try:
+        limit = int(limit_raw)
+    except ValueError:
+        print(f"[turbo-mode] Error: limit '{limit_raw}' must be a positive integer.", file=sys.stderr)
+        return 2
+
+    if limit <= 0:
+        print(f"[turbo-mode] Error: limit '{limit}' must be a positive integer (> 0).", file=sys.stderr)
+        return 2
+
+    state = load_state()
+    mode = state["mode"]
+    if mode == "off":
+        print("[turbo-mode] Current mode is 'off'. Please enable a preset first (e.g. `/turbo eco|fast|max|nuke`) before setting `/turbo limit <N>`.")
+        return 1
+
+    old_limit = state["limit"]
+    state["limit"] = limit
+    save_state(state)
+    sync_rule_file(mode, limit)
+
+    print(f"[turbo-mode] Parallel subagent limit updated for '{mode}': {old_limit} -> {limit}")
+    print(f"[turbo-mode] Independent rule file updated: {RULES_FILE}")
+    return 0
+
+
+def show_status() -> int:
+    state = load_state()
+    settings = load_settings()
+    mode = state["mode"]
+    limit = state["limit"]
+    backup = state["originalAgentModeBackup"]
+
+    current_agent_mode = format_agent_mode("agentMode" in settings, settings.get("agentMode"))
+    if backup.get("backedUp"):
+        orig_agent_mode = format_agent_mode(bool(backup.get("existed")), backup.get("value"))
+    else:
+        orig_agent_mode = f"{current_agent_mode} (not modified; turbo is off)"
+
+    rule_active = RULES_FILE.exists()
+    print(f"[turbo-mode] Status")
+    print(f"  - Mode: {mode} ({PRESETS[mode]['label']})")
+    print(f"  - Max parallel subagents (N): {limit if mode != 'off' else 'N/A (off)'}")
+    print(f"  - Current agentMode (settings.json): {current_agent_mode}")
+    print(f"  - Backed-up original agentMode: {orig_agent_mode}")
+    print(f"  - Independent rule file: {'ACTIVE -> ' + str(RULES_FILE) if rule_active else 'REMOVED (inactive)'}")
+    print(f"  - Native agy subagent limit setting: Not supported (enforced via isolated rules/AGENTS.md + PreInvocation hook)")
+    print(f"  - State file: {STATE_PATH}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    configure_stdio()
+    parser = argparse.ArgumentParser(prog="turbo_ctl.py", description="Antigravity turbo-mode controller")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_set = sub.add_parser("set", help="Switch preset mode")
+    p_set.add_argument("mode", choices=list(PRESETS.keys()))
+
+    p_limit = sub.add_parser("limit", help="Set max parallel subagent limit N")
+    p_limit.add_argument("n", help="Positive integer N")
+
+    sub.add_parser("status", help="Show current turbo-mode status")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == "set":
+            return apply_mode(args.mode)
+        if args.cmd == "limit":
+            return apply_limit(args.n)
+        if args.cmd == "status":
+            return show_status()
+    except PermissionError as exc:
+        print(
+            f"[turbo-mode] PermissionError writing config ({exc}). "
+            "If running inside terminal sandbox, retry outside the sandbox (BypassSandbox: true).",
+            file=sys.stderr,
+        )
+        return 1
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

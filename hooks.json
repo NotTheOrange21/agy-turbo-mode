@@ -1,0 +1,11 @@
+{
+  "turbo-mode-sync": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/turbo_hook.py || python ./scripts/turbo_hook.py",
+        "timeout": 5
+      }
+    ]
+  }
+}
