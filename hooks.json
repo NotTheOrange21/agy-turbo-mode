@@ -3,7 +3,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python3 ./scripts/turbo_hook.py || python ./scripts/turbo_hook.py",
+        "command": "python ./scripts/turbo_hook.py || python3 ./scripts/turbo_hook.py || /opt/homebrew/bin/python3 ./scripts/turbo_hook.py || /usr/local/bin/python3 ./scripts/turbo_hook.py || /usr/bin/python3 ./scripts/turbo_hook.py",
         "timeout": 5
       }
     ]

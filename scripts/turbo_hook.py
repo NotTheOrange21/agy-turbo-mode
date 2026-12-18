@@ -2,8 +2,10 @@
 """PreInvocation lifecycle hook for the Antigravity turbo-mode plugin.
 
 1. Zero-agent `/turbo ...` interception:
-   When `invocationNum == 0` and `lastUserInput` is a `/turbo` command,
-   executes the requested turbo_ctl action immediately and terminates before
+   When `invocationNum == 0` and `lastUserInput` is a `/turbo` command
+   (plain `/turbo ...`, namespaced `/turbo-mode:turbo ...`, UI mention
+   `@[/turbo] ...`, or wrapped in `<USER_REQUEST>`/`<ADDITIONAL_METADATA>`),
+   executes the requested turbo_ctl action locally and terminates before
    calling the LLM (`terminationBehavior: "terminate"`), rendering the result
    via `metadata.user_markdown`.
 2. Mid-session live sync:
@@ -35,7 +37,17 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import turbo_ctl  # noqa: E402
 
-TURBO_CMD_RE = re.compile(r"^\s*/turbo(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+METADATA_BLOCK_RE = re.compile(
+    r"<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>", re.IGNORECASE | re.DOTALL
+)
+SKILL_BLOCK_RE = re.compile(r"<SKILL>.*?</SKILL>", re.IGNORECASE | re.DOTALL)
+USER_REQUEST_RE = re.compile(
+    r"^\s*<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>\s*$", re.IGNORECASE | re.DOTALL
+)
+TURBO_CMD_RE = re.compile(
+    r"^\s*(?:/(?:turbo-mode[:@])?turbo(?:@turbo-mode)?|@\[/?turbo\]|\[/?turbo\]\([^)]*\))(?:\s+(.*))?$",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def emit(payload: dict[str, Any]) -> int:
@@ -59,6 +71,18 @@ def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
     tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
     tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def extract_turbo_args(last_user_input: str) -> str | None:
+    cleaned = METADATA_BLOCK_RE.sub("", last_user_input)
+    cleaned = SKILL_BLOCK_RE.sub("", cleaned).strip()
+    req_match = USER_REQUEST_RE.match(cleaned)
+    if req_match:
+        cleaned = req_match.group(1).strip()
+    match = TURBO_CMD_RE.match(cleaned)
+    if not match:
+        return None
+    return (match.group(1) or "").strip()
 
 
 def run_turbo_command(raw_args: str) -> tuple[bool, str]:
@@ -118,9 +142,9 @@ def main() -> int:
 
     # 1. Intercept `/turbo ...` directly without invoking the LLM.
     last_user_input = str(hook_input.get("lastUserInput") or "")
-    match = TURBO_CMD_RE.match(last_user_input)
-    if match:
-        should_terminate, rendered = run_turbo_command(match.group(1) or "")
+    turbo_args = extract_turbo_args(last_user_input)
+    if turbo_args is not None:
+        should_terminate, rendered = run_turbo_command(turbo_args)
         if should_terminate:
             return emit(
                 {
