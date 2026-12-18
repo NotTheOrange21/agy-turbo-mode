@@ -30,6 +30,9 @@ If a user asks you (`agy`) to install this plugin from GitHub, follow these step
 
 ## Features & Commands
 
+Type `/turbo` in the `/` slash menu to pick a preset directly from the popup list, or pass arguments inline:
+
+- `/turbo-off` · `/turbo-eco` · `/turbo-fast` · `/turbo-max` · `/turbo-nuke` · `/turbo-status` — Direct one-click slash menu presets
 - `/turbo <off|eco|fast|max|nuke>` — Switch concurrency & `agentMode` preset
 - `/turbo limit <N>` — Override the active mode's max parallel subagents (`N` must be a positive integer)
 - `/turbo status` — Show current mode, subagent limit `N`, current `agentMode`, and backed-up original `agentMode`

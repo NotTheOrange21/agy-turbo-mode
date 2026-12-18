@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """PreInvocation lifecycle hook for the Antigravity turbo-mode plugin.
 
-1. Zero-agent `/turbo ...` interception:
-   When `invocationNum == 0` and `lastUserInput` is a `/turbo` command
-   (plain `/turbo ...`, namespaced `/turbo-mode:turbo ...`, UI mention
-   `@[/turbo] ...`, or wrapped in `<USER_REQUEST>`/`<ADDITIONAL_METADATA>`),
-   executes the requested turbo_ctl action locally and terminates before
-   calling the LLM (`terminationBehavior: "terminate"`), rendering the result
-   via `metadata.user_markdown`.
+1. Zero-agent `/turbo ...` and `/turbo-<preset>` interception:
+   When `invocationNum == 0` and `lastUserInput` invokes `/turbo` or
+   `/turbo-<off|eco|fast|max|nuke|status>` (plain, namespaced, UI mention, or
+   wrapped in `<USER_REQUEST>`/`<ADDITIONAL_METADATA>`), executes the action
+   locally and terminates before calling the LLM (`terminationBehavior: "terminate"`).
+   - Desktop App (`antigravity/`): renders via `systemMessage` + `metadata.user_markdown`.
+   - CLI (`antigravity-cli/`): renders via `errorMessage` plain text so output
+     and `nuke` high-quota warnings are always printed in the terminal.
 2. Mid-session live sync:
    On normal turns (`invocationNum == 0`), checks if `mode` or `limit` changed
    since the last turn in this `conversationId` and injects a debounced
@@ -44,8 +45,13 @@ SKILL_BLOCK_RE = re.compile(r"<SKILL>.*?</SKILL>", re.IGNORECASE | re.DOTALL)
 USER_REQUEST_RE = re.compile(
     r"^\s*<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>\s*$", re.IGNORECASE | re.DOTALL
 )
+PRESET_SUFFIX_PATTERN = r"(?:off|eco|fast|max|nuke|status)"
 TURBO_CMD_RE = re.compile(
-    r"^\s*(?:/(?:turbo-mode[:@])?turbo(?:@turbo-mode)?|@\[/?turbo\]|\[/?turbo\]\([^)]*\))(?:\s+(.*))?$",
+    rf"^\s*(?:"
+    rf"/(?:turbo-mode[:@])?turbo(?:-(?P<sub1>{PRESET_SUFFIX_PATTERN}))?(?:@turbo-mode)?|"
+    rf"@\[/?turbo(?:-(?P<sub2>{PRESET_SUFFIX_PATTERN}))?\]|"
+    rf"\[/?turbo(?:-(?P<sub3>{PRESET_SUFFIX_PATTERN}))?\]\([^)]*\)"
+    rf")(?:\s+(?P<rest>.*))?$",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -82,10 +88,14 @@ def extract_turbo_args(last_user_input: str) -> str | None:
     match = TURBO_CMD_RE.match(cleaned)
     if not match:
         return None
-    return (match.group(1) or "").strip()
+    subcmd = match.group("sub1") or match.group("sub2") or match.group("sub3") or ""
+    rest = (match.group("rest") or "").strip()
+    if subcmd:
+        return f"{subcmd.lower()} {rest}".strip()
+    return rest
 
 
-def run_turbo_command(raw_args: str) -> tuple[bool, str]:
+def run_turbo_command(raw_args: str) -> tuple[bool, str, str]:
     tokens = [t for t in raw_args.strip().split() if t]
     # If the user appended extra prompt instructions after `/turbo <mode> ...`,
     # apply the mode switch and let the turn proceed to the model.
@@ -108,23 +118,24 @@ def run_turbo_command(raw_args: str) -> tuple[bool, str]:
             else:
                 print(
                     "Invalid `/turbo` arguments. Usage:\n"
-                    "- `/turbo <off|eco|fast|max|nuke>`\n"
-                    "- `/turbo limit <N>`\n"
-                    "- `/turbo status`"
+                    "  /turbo <off|eco|fast|max|nuke>\n"
+                    "  /turbo-<off|eco|fast|max|nuke|status>\n"
+                    "  /turbo limit <N>\n"
+                    "  /turbo status"
                 )
         except Exception as exc:
             print(f"[turbo-mode] Error executing command: {exc}")
 
-    output = buf.getvalue().strip()
+    plain_output = buf.getvalue().strip() or "[turbo-mode] Done."
     if switched_nuke:
-        md = (
+        md_output = (
             "> **⚠️ 高额度消耗警告 — `NUKE` 模式已激活 (`N = 128`)**\n"
             "> 当前已开启核爆拉满模式，Agent 将主动大规模拆解任务并拉满并行 Subagent / Swarm，请密切关注 `/usage` 配额。\n\n"
-            f"```text\n{output}\n```"
+            f"```text\n{plain_output}\n```"
         )
     else:
-        md = f"```text\n{output}\n```" if output else "[turbo-mode] Done."
-    return (not has_trailing_prompt), md
+        md_output = f"```text\n{plain_output}\n```"
+    return (not has_trailing_prompt), plain_output, md_output
 
 
 def main() -> int:
@@ -140,12 +151,29 @@ def main() -> int:
     if hook_input.get("invocationNum", 0) != 0:
         return emit({})
 
-    # 1. Intercept `/turbo ...` directly without invoking the LLM.
+    artifact_dir = str(hook_input.get("artifactDirectoryPath") or "").strip()
+    transcript_path = str(hook_input.get("transcriptPath") or "").strip()
+    is_cli = "antigravity-cli" in f"{artifact_dir}\n{transcript_path}".lower()
+
+    # 1. Intercept `/turbo ...` or `/turbo-<preset>` directly without invoking the LLM.
     last_user_input = str(hook_input.get("lastUserInput") or "")
     turbo_args = extract_turbo_args(last_user_input)
     if turbo_args is not None:
-        should_terminate, rendered = run_turbo_command(turbo_args)
+        should_terminate, plain_output, md_output = run_turbo_command(turbo_args)
         if should_terminate:
+            if is_cli:
+                return emit(
+                    {
+                        "injectSteps": [
+                            {
+                                "errorMessage": {
+                                    "userMessage": plain_output,
+                                }
+                            }
+                        ],
+                        "terminationBehavior": "terminate",
+                    }
+                )
             return emit(
                 {
                     "injectSteps": [
@@ -153,7 +181,7 @@ def main() -> int:
                             "systemMessage": {
                                 "systemMessage": "",
                                 "metadata": {
-                                    "user_markdown": rendered,
+                                    "user_markdown": md_output,
                                 },
                             }
                         }
@@ -166,7 +194,6 @@ def main() -> int:
 
     # 2. Normal turn: sync mid-session mode/limit changes if needed.
     conv_id = str(hook_input.get("conversationId") or "default")
-    artifact_dir = str(hook_input.get("artifactDirectoryPath") or "").strip()
     if artifact_dir:
         hook_state_path = Path(artifact_dir) / "scratch" / ".turbo_hook_state.json"
     else:
