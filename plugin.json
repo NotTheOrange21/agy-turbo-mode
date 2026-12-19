@@ -1,7 +1,8 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "turbo-mode",
   "displayName": "Turbo Mode",
-  "description": "Dynamic subagent concurrency & agentMode presets (/turbo off|eco|fast|max|nuke, limit N, status) with lossless agentMode backup/restore.",
+  "description": "Dynamic subagent concurrency & agy CLI-only agentMode presets (/turbo off|eco|fast|max|nuke, /turbo-<preset>, limit N, lang en|zh, status) with lossless agentMode backup/restore.",
   "version": "1.0.0",
   "author": {
     "name": "NotTheOrange21",

@@ -3,8 +3,8 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python ./scripts/turbo_hook.py || python3 ./scripts/turbo_hook.py || /opt/homebrew/bin/python3 ./scripts/turbo_hook.py || /usr/local/bin/python3 ./scripts/turbo_hook.py || /usr/bin/python3 ./scripts/turbo_hook.py",
-        "timeout": 5
+        "command": "python -B scripts/turbo_hook.py || py -3 -B scripts/turbo_hook.py || python3 -B scripts/turbo_hook.py || /opt/homebrew/bin/python3 -B scripts/turbo_hook.py || /usr/local/bin/python3 -B scripts/turbo_hook.py || /usr/bin/python3 -B scripts/turbo_hook.py",
+        "timeout": 15
       }
     ]
   }

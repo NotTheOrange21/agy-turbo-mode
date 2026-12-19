@@ -1,6 +1,9 @@
 # Runtime state (auto-created per machine)
 state.json
 .hook_state.json
+.turbo.lock
+.*.tmp
+.*.tmp.*
 rules/
 
 # Python cache
