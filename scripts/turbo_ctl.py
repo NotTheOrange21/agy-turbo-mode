@@ -2,8 +2,9 @@
 """Controller for the Antigravity turbo-mode plugin.
 
 Manages preset modes (off, eco, fast, max, nuke), custom subagent concurrency
-limits, lossless backup/restore of `agentMode` in ~/.gemini/antigravity-cli/settings.json,
-and the plugin-scoped independent rule file `rules/AGENTS.md`.
+limits, display language (en default, zh supported), lossless backup/restore
+of `agentMode` in ~/.gemini/antigravity-cli/settings.json, and the
+plugin-scoped independent rule file `rules/AGENTS.md`.
 """
 
 from __future__ import annotations
@@ -22,36 +23,72 @@ RULES_DIR = PLUGIN_ROOT / "rules"
 RULES_FILE = RULES_DIR / "AGENTS.md"
 SETTINGS_PATH = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
 
+SUPPORTED_LANGS: dict[str, str] = {
+    "en": "English",
+    "zh": "简体中文",
+}
+DEFAULT_LANG = "en"
+
 PRESETS: dict[str, dict[str, Any]] = {
     "off": {
         "default_limit": 0,
         "agent_mode": None,  # restore original
-        "label": "OFF (Disabled)",
-        "summary": "禁用独立并发规则文件，并将 agentMode 恢复为开启前的原始设置。",
+        "label": {
+            "en": "OFF (Disabled)",
+            "zh": "OFF (已关闭)",
+        },
+        "summary": {
+            "en": "Removes the isolated concurrency rule file and restores the original agentMode.",
+            "zh": "禁用独立并发规则文件，并将 agentMode 恢复为开启前的原始设置。",
+        },
     },
     "eco": {
         "default_limit": 4,
         "agent_mode": "preserve",  # keep/restore original agentMode
-        "label": "ECO (省额度)",
-        "summary": "保留原始 agentMode 不变；仅在任务存在明显独立子模块时，才最多并行启动 N 个后台 subagent。",
+        "label": {
+            "en": "ECO (Quota-Saver)",
+            "zh": "ECO (省额度)",
+        },
+        "summary": {
+            "en": "Preserves original agentMode; spawns up to N parallel background subagents only for clearly independent submodules.",
+            "zh": "保留原始 agentMode 不变；仅在任务存在明显独立子模块时，才最多并行启动 N 个后台 subagent。",
+        },
     },
     "fast": {
         "default_limit": 16,
         "agent_mode": "auto",
-        "label": "FAST (日常加速)",
-        "summary": "将 agentMode 切换为 auto；主动拆解独立工作流，最多并行启动 N 个后台 subagent 以加快进度。",
+        "label": {
+            "en": "FAST (Daily Acceleration)",
+            "zh": "FAST (日常加速)",
+        },
+        "summary": {
+            "en": "Switches agentMode to auto; proactively decomposes independent workstreams with up to N parallel background subagents.",
+            "zh": "将 agentMode 切换为 auto；主动拆解独立工作流，最多并行启动 N 个后台 subagent 以加快进度。",
+        },
     },
     "max": {
         "default_limit": 32,
         "agent_mode": "auto",
-        "label": "MAX (高并发)",
-        "summary": "将 agentMode 切换为 auto；在保证质量的前提下，积极利用最多 N 个并行后台 subagent 或 /swarm 推进多文件与复杂任务。",
+        "label": {
+            "en": "MAX (High Concurrency)",
+            "zh": "MAX (高并发)",
+        },
+        "summary": {
+            "en": "Switches agentMode to auto; actively leverages up to N parallel background subagents or /swarm for multi-file and complex tasks.",
+            "zh": "将 agentMode 切换为 auto；在保证质量的前提下，积极利用最多 N 个并行后台 subagent 或 /swarm 推进多文件与复杂任务。",
+        },
     },
     "nuke": {
         "default_limit": 128,
         "agent_mode": "auto",
-        "label": "NUKE (核爆拉满)",
-        "summary": "将 agentMode 切换为 auto；无须等待明确要求，只要有益就尽可能彻底拆解任务，拉满最多 N 个并行后台 subagent 或 /swarm 全速推进。",
+        "label": {
+            "en": "NUKE (Full Throttle)",
+            "zh": "NUKE (核爆拉满)",
+        },
+        "summary": {
+            "en": "Switches agentMode to auto; aggressively decomposes tasks without waiting to be asked and fans out up to N parallel subagents or /swarm workers.",
+            "zh": "将 agentMode 切换为 auto；无须等待明确要求，只要有益就尽可能彻底拆解任务，拉满最多 N 个并行后台 subagent 或 /swarm 全速推进。",
+        },
     },
 }
 
@@ -100,6 +137,7 @@ def default_state() -> dict[str, Any]:
     return {
         "mode": "off",
         "limit": 0,
+        "lang": DEFAULT_LANG,
         "originalAgentModeBackup": {
             "backedUp": False,
             "existed": False,
@@ -114,12 +152,36 @@ def default_state() -> dict[str, Any]:
     }
 
 
+def normalize_lang(raw: Any) -> str:
+    if isinstance(raw, str):
+        val = raw.strip().lower()
+        if val in ("zh", "zh-cn", "zh_cn", "cn"):
+            return "zh"
+        if val in ("en", "en-us", "en_us"):
+            return "en"
+    return DEFAULT_LANG
+
+
+def get_lang(state: dict[str, Any] | None = None) -> str:
+    env_lang = os.environ.get("TURBO_LANG", "").strip()
+    if env_lang:
+        return normalize_lang(env_lang)
+    st = state if state is not None else load_state()
+    return normalize_lang(st.get("lang"))
+
+
+def preset_label(mode: str, lang: str) -> str:
+    labels = PRESETS[mode]["label"]
+    return labels.get(lang, labels[DEFAULT_LANG])
+
+
 def load_state() -> dict[str, Any]:
     state = read_json_file(STATE_PATH, default_state())
     if state.get("mode") not in PRESETS:
         state["mode"] = "off"
     if not isinstance(state.get("limit"), int) or state["limit"] < 0:
         state["limit"] = 0
+    state["lang"] = normalize_lang(state.get("lang"))
     backup = state.get("originalAgentModeBackup")
     if not isinstance(backup, dict):
         state["originalAgentModeBackup"] = {
@@ -152,6 +214,7 @@ def format_agent_mode(existed: bool, value: Any) -> str:
 
 
 def render_rule_markdown(mode: str, limit: int) -> str:
+    label = preset_label(mode, "en")
     if mode == "eco":
         directive = (
             f"- **Execution Strategy (Eco / Quota-Saver)**: Conserve model and quota usage.\n"
@@ -184,7 +247,7 @@ def render_rule_markdown(mode: str, limit: int) -> str:
         "# Turbo Mode — Active Concurrency Policy\n\n"
         "> Managed automatically by the `turbo-mode` plugin (`rules/AGENTS.md`). "
         "Do not edit manually; use `/turbo` to change modes or limits.\n\n"
-        f"- **Active Mode**: `{mode}` ({PRESETS[mode]['label']})\n"
+        f"- **Active Mode**: `{mode}` ({label})\n"
         f"- **Max Parallel Subagents (`N`)**: `{limit}`\n"
         f"- **Enforcement**: Soft-constrained via this isolated rule file and `PreInvocation` state sync "
         f"(native `agy` `settings.json` has no built-in subagent concurrency limit key).\n\n"
@@ -225,12 +288,36 @@ def restore_agent_mode_if_needed(settings: dict[str, Any], backup: dict[str, Any
         save_settings(settings)
 
 
+def apply_lang(lang_raw: str) -> int:
+    key = lang_raw.strip().lower()
+    if key not in ("en", "en-us", "en_us", "zh", "zh-cn", "zh_cn", "cn"):
+        print(
+            f"[turbo-mode] Error: unknown language '{lang_raw}'. Valid languages: en, zh.",
+            file=sys.stderr,
+        )
+        return 2
+    target = normalize_lang(key)
+    state = load_state()
+    prev = state["lang"]
+    state["lang"] = target
+    save_state(state)
+    if target == "zh":
+        print(f"[turbo-mode] 显示语言已切换: {prev} -> {target} ({SUPPORTED_LANGS[target]})")
+    else:
+        print(f"[turbo-mode] Display language switched: {prev} -> {target} ({SUPPORTED_LANGS[target]})")
+    return 0
+
+
 def apply_mode(target_mode: str) -> int:
+    state = load_state()
+    lang = get_lang(state)
     if target_mode not in PRESETS:
-        print(f"[turbo-mode] Error: unknown mode '{target_mode}'. Valid modes: off, eco, fast, max, nuke.", file=sys.stderr)
+        if lang == "zh":
+            print(f"[turbo-mode] 错误：未知模式 '{target_mode}'。可选模式: off, eco, fast, max, nuke。", file=sys.stderr)
+        else:
+            print(f"[turbo-mode] Error: unknown mode '{target_mode}'. Valid modes: off, eco, fast, max, nuke.", file=sys.stderr)
         return 2
 
-    state = load_state()
     prev_mode = state["mode"]
     settings = load_settings()
     backup = state["originalAgentModeBackup"]
@@ -261,9 +348,14 @@ def apply_mode(target_mode: str) -> int:
         save_state(state)
         sync_rule_file("off", 0)
 
-        print(f"[turbo-mode] Mode switched: {prev_mode} -> off")
-        print(f"[turbo-mode] Rule file removed: {RULES_FILE}")
-        print(f"[turbo-mode] agentMode restored to: {restored_desc}")
+        if lang == "zh":
+            print(f"[turbo-mode] 模式已切换: {prev_mode} -> off")
+            print(f"[turbo-mode] 独立规则文件已移除: {RULES_FILE}")
+            print(f"[turbo-mode] agentMode 已还原为: {restored_desc}")
+        else:
+            print(f"[turbo-mode] Mode switched: {prev_mode} -> off")
+            print(f"[turbo-mode] Rule file removed: {RULES_FILE}")
+            print(f"[turbo-mode] agentMode restored to: {restored_desc}")
         return 0
 
     preset = PRESETS[target_mode]
@@ -284,36 +376,61 @@ def apply_mode(target_mode: str) -> int:
     save_state(state)
     sync_rule_file(target_mode, limit)
 
+    label = preset_label(target_mode, lang)
+    orig_desc = format_agent_mode(bool(backup.get("existed")), backup.get("value"))
+
     if target_mode == "nuke":
         print("=" * 72)
-        print("[WARNING / 高额度消耗警告] TURBO MODE: NUKE ACTIVATED (Limit = 128)")
-        print("当前已开启核爆拉满模式，Agent 将主动大规模拆解任务并拉满并行 Subagent / Swarm，")
-        print("这会显著加速模型额度与 AI Credits 消耗！请密切关注 /usage 配额。")
+        if lang == "zh":
+            print("[高额度消耗警告] TURBO MODE: NUKE 已激活 (上限 = 128)")
+            print("当前已开启核爆拉满模式，Agent 将主动大规模拆解任务并拉满并行 Subagent / Swarm，")
+            print("这会显著加速模型额度与 AI Credits 消耗！请密切关注 /usage 配额。")
+        else:
+            print("[HIGH QUOTA WARNING] TURBO MODE: NUKE ACTIVATED (Limit = 128)")
+            print("Full-throttle parallelism is active. The agent will aggressively decompose tasks")
+            print("and fan out parallel subagents / swarm workers. Monitor /usage closely.")
         print("=" * 72)
 
-    print(f"[turbo-mode] Mode switched: {prev_mode} -> {target_mode} ({preset['label']})")
-    print(f"[turbo-mode] Max parallel subagents (N): {limit}")
-    print(f"[turbo-mode] Current agentMode: {effective_agent_mode}")
-    print(f"[turbo-mode] Backed-up original agentMode: {format_agent_mode(bool(backup.get('existed')), backup.get('value'))}")
-    print(f"[turbo-mode] Independent rule file updated: {RULES_FILE}")
+    if lang == "zh":
+        print(f"[turbo-mode] 模式已切换: {prev_mode} -> {target_mode} ({label})")
+        print(f"[turbo-mode] 最大并行 subagent (N): {limit}")
+        print(f"[turbo-mode] 当前 agentMode: {effective_agent_mode}")
+        print(f"[turbo-mode] 备份的原始 agentMode: {orig_desc}")
+        print(f"[turbo-mode] 独立规则文件已更新: {RULES_FILE}")
+    else:
+        print(f"[turbo-mode] Mode switched: {prev_mode} -> {target_mode} ({label})")
+        print(f"[turbo-mode] Max parallel subagents (N): {limit}")
+        print(f"[turbo-mode] Current agentMode: {effective_agent_mode}")
+        print(f"[turbo-mode] Backed-up original agentMode: {orig_desc}")
+        print(f"[turbo-mode] Independent rule file updated: {RULES_FILE}")
     return 0
 
 
 def apply_limit(limit_raw: str) -> int:
+    state = load_state()
+    lang = get_lang(state)
     try:
         limit = int(limit_raw)
     except ValueError:
-        print(f"[turbo-mode] Error: limit '{limit_raw}' must be a positive integer.", file=sys.stderr)
+        if lang == "zh":
+            print(f"[turbo-mode] 错误：limit '{limit_raw}' 必须是正整数。", file=sys.stderr)
+        else:
+            print(f"[turbo-mode] Error: limit '{limit_raw}' must be a positive integer.", file=sys.stderr)
         return 2
 
     if limit <= 0:
-        print(f"[turbo-mode] Error: limit '{limit}' must be a positive integer (> 0).", file=sys.stderr)
+        if lang == "zh":
+            print(f"[turbo-mode] 错误：limit '{limit}' 必须是大于 0 的正整数。", file=sys.stderr)
+        else:
+            print(f"[turbo-mode] Error: limit '{limit}' must be a positive integer (> 0).", file=sys.stderr)
         return 2
 
-    state = load_state()
     mode = state["mode"]
     if mode == "off":
-        print("[turbo-mode] Current mode is 'off'. Please enable a preset first (e.g. `/turbo eco|fast|max|nuke`) before setting `/turbo limit <N>`.")
+        if lang == "zh":
+            print("[turbo-mode] 当前模式为 'off'。请先启用预设（如 `/turbo eco|fast|max|nuke`）再设置 `/turbo limit <N>`。")
+        else:
+            print("[turbo-mode] Current mode is 'off'. Please enable a preset first (e.g. `/turbo eco|fast|max|nuke`) before setting `/turbo limit <N>`.")
         return 1
 
     old_limit = state["limit"]
@@ -321,13 +438,18 @@ def apply_limit(limit_raw: str) -> int:
     save_state(state)
     sync_rule_file(mode, limit)
 
-    print(f"[turbo-mode] Parallel subagent limit updated for '{mode}': {old_limit} -> {limit}")
-    print(f"[turbo-mode] Independent rule file updated: {RULES_FILE}")
+    if lang == "zh":
+        print(f"[turbo-mode] 已更新 '{mode}' 模式的并行上限: {old_limit} -> {limit}")
+        print(f"[turbo-mode] 独立规则文件已更新: {RULES_FILE}")
+    else:
+        print(f"[turbo-mode] Parallel subagent limit updated for '{mode}': {old_limit} -> {limit}")
+        print(f"[turbo-mode] Independent rule file updated: {RULES_FILE}")
     return 0
 
 
 def show_status() -> int:
     state = load_state()
+    lang = get_lang(state)
     settings = load_settings()
     mode = state["mode"]
     limit = state["limit"]
@@ -337,17 +459,31 @@ def show_status() -> int:
     if backup.get("backedUp"):
         orig_agent_mode = format_agent_mode(bool(backup.get("existed")), backup.get("value"))
     else:
-        orig_agent_mode = f"{current_agent_mode} (not modified; turbo is off)"
+        suffix = "（未修改；当前为 off）" if lang == "zh" else " (not modified; turbo is off)"
+        orig_agent_mode = f"{current_agent_mode}{suffix}"
 
     rule_active = RULES_FILE.exists()
-    print(f"[turbo-mode] Status")
-    print(f"  - Mode: {mode} ({PRESETS[mode]['label']})")
-    print(f"  - Max parallel subagents (N): {limit if mode != 'off' else 'N/A (off)'}")
-    print(f"  - Current agentMode (settings.json): {current_agent_mode}")
-    print(f"  - Backed-up original agentMode: {orig_agent_mode}")
-    print(f"  - Independent rule file: {'ACTIVE -> ' + str(RULES_FILE) if rule_active else 'REMOVED (inactive)'}")
-    print(f"  - Native agy subagent limit setting: Not supported (enforced via isolated rules/AGENTS.md + PreInvocation hook)")
-    print(f"  - State file: {STATE_PATH}")
+    label = preset_label(mode, lang)
+    if lang == "zh":
+        print("[turbo-mode] 状态")
+        print(f"  - 模式: {mode} ({label})")
+        print(f"  - 语言: {lang} ({SUPPORTED_LANGS[lang]})")
+        print(f"  - 最大并行 subagent (N): {limit if mode != 'off' else 'N/A (off)'}")
+        print(f"  - 当前 agentMode (settings.json): {current_agent_mode}")
+        print(f"  - 备份的原始 agentMode: {orig_agent_mode}")
+        print(f"  - 独立规则文件: {'已激活 -> ' + str(RULES_FILE) if rule_active else '已移除（未激活）'}")
+        print("  - 原生 agy 并发上限配置: 不支持（通过独立 rules/AGENTS.md + PreInvocation hook 软约束）")
+        print(f"  - 状态文件: {STATE_PATH}")
+    else:
+        print("[turbo-mode] Status")
+        print(f"  - Mode: {mode} ({label})")
+        print(f"  - Language: {lang} ({SUPPORTED_LANGS[lang]})")
+        print(f"  - Max parallel subagents (N): {limit if mode != 'off' else 'N/A (off)'}")
+        print(f"  - Current agentMode (settings.json): {current_agent_mode}")
+        print(f"  - Backed-up original agentMode: {orig_agent_mode}")
+        print(f"  - Independent rule file: {'ACTIVE -> ' + str(RULES_FILE) if rule_active else 'REMOVED (inactive)'}")
+        print("  - Native agy subagent limit setting: Not supported (enforced via isolated rules/AGENTS.md + PreInvocation hook)")
+        print(f"  - State file: {STATE_PATH}")
     return 0
 
 
@@ -362,6 +498,9 @@ def main(argv: list[str] | None = None) -> int:
     p_limit = sub.add_parser("limit", help="Set max parallel subagent limit N")
     p_limit.add_argument("n", help="Positive integer N")
 
+    p_lang = sub.add_parser("lang", help="Set display language (en or zh)")
+    p_lang.add_argument("lang", choices=["en", "zh", "zh-cn", "zh_cn", "cn", "en-us", "en_us"])
+
     sub.add_parser("status", help="Show current turbo-mode status")
 
     args = parser.parse_args(argv)
@@ -370,6 +509,8 @@ def main(argv: list[str] | None = None) -> int:
             return apply_mode(args.mode)
         if args.cmd == "limit":
             return apply_limit(args.n)
+        if args.cmd == "lang":
+            return apply_lang(args.lang)
         if args.cmd == "status":
             return show_status()
     except PermissionError as exc:

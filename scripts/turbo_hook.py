@@ -100,9 +100,10 @@ def run_turbo_command(raw_args: str) -> tuple[bool, str, str]:
     # If the user appended extra prompt instructions after `/turbo <mode> ...`,
     # apply the mode switch and let the turn proceed to the model.
     has_trailing_prompt = len(tokens) > 2 or (
-        len(tokens) == 2 and tokens[0].lower() != "limit"
+        len(tokens) == 2 and tokens[0].lower() not in ("limit", "lang")
     )
 
+    lang = turbo_ctl.get_lang()
     buf = io.StringIO()
     switched_nuke = False
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
@@ -115,24 +116,44 @@ def run_turbo_command(raw_args: str) -> tuple[bool, str, str]:
                 turbo_ctl.apply_mode(mode_arg)
             elif tokens[0].lower() == "limit" and len(tokens) >= 2:
                 turbo_ctl.apply_limit(tokens[1])
+            elif tokens[0].lower() == "lang" and len(tokens) >= 2:
+                turbo_ctl.apply_lang(tokens[1])
             else:
-                print(
-                    "Invalid `/turbo` arguments. Usage:\n"
-                    "  /turbo <off|eco|fast|max|nuke>\n"
-                    "  /turbo-<off|eco|fast|max|nuke|status>\n"
-                    "  /turbo limit <N>\n"
-                    "  /turbo status"
-                )
+                if lang == "zh":
+                    print(
+                        "无效的 `/turbo` 参数。用法:\n"
+                        "  /turbo <off|eco|fast|max|nuke>\n"
+                        "  /turbo-<off|eco|fast|max|nuke|status>\n"
+                        "  /turbo limit <N>\n"
+                        "  /turbo lang <en|zh>\n"
+                        "  /turbo status"
+                    )
+                else:
+                    print(
+                        "Invalid `/turbo` arguments. Usage:\n"
+                        "  /turbo <off|eco|fast|max|nuke>\n"
+                        "  /turbo-<off|eco|fast|max|nuke|status>\n"
+                        "  /turbo limit <N>\n"
+                        "  /turbo lang <en|zh>\n"
+                        "  /turbo status"
+                    )
         except Exception as exc:
             print(f"[turbo-mode] Error executing command: {exc}")
 
     plain_output = buf.getvalue().strip() or "[turbo-mode] Done."
     if switched_nuke:
-        md_output = (
-            "> **⚠️ 高额度消耗警告 — `NUKE` 模式已激活 (`N = 128`)**\n"
-            "> 当前已开启核爆拉满模式，Agent 将主动大规模拆解任务并拉满并行 Subagent / Swarm，请密切关注 `/usage` 配额。\n\n"
-            f"```text\n{plain_output}\n```"
-        )
+        if lang == "zh":
+            md_output = (
+                "> **⚠️ 高额度消耗警告 — `NUKE` 模式已激活 (`N = 128`)**\n"
+                "> 当前已开启核爆拉满模式，Agent 将主动大规模拆解任务并拉满并行 Subagent / Swarm，请密切关注 `/usage` 配额。\n\n"
+                f"```text\n{plain_output}\n```"
+            )
+        else:
+            md_output = (
+                "> **⚠️ HIGH QUOTA WARNING — `NUKE` Mode Activated (`N = 128`)**\n"
+                "> Full-throttle parallelism is active. The agent will aggressively decompose tasks and fan out parallel subagents / `/swarm` workers. Monitor `/usage` closely.\n\n"
+                f"```text\n{plain_output}\n```"
+            )
     else:
         md_output = f"```text\n{plain_output}\n```"
     return (not has_trailing_prompt), plain_output, md_output

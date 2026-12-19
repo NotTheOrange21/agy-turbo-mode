@@ -1,5 +1,7 @@
 # turbo-mode (for Antigravity / `agy`)
 
+**English** | [简体中文](./README.zh-CN.md)
+
 A local, toggleable Antigravity (`agy`) plugin that provides `/turbo` slash commands to switch subagent parallelism presets and `agentMode`, while losslessly backing up and restoring your original `agentMode` and keeping your global `AGENTS.md` / `GEMINI.md` untouched.
 
 ---
@@ -35,7 +37,8 @@ Type `/turbo` in the `/` slash menu to pick a preset directly from the popup lis
 - `/turbo-off` · `/turbo-eco` · `/turbo-fast` · `/turbo-max` · `/turbo-nuke` · `/turbo-status` — Direct one-click slash menu presets
 - `/turbo <off|eco|fast|max|nuke>` — Switch concurrency & `agentMode` preset
 - `/turbo limit <N>` — Override the active mode's max parallel subagents (`N` must be a positive integer)
-- `/turbo status` — Show current mode, subagent limit `N`, current `agentMode`, and backed-up original `agentMode`
+- `/turbo lang <en|zh>` — Switch output language (default: `en`; can also be overridden with `TURBO_LANG=en|zh`)
+- `/turbo status` — Show current mode, language, subagent limit `N`, current `agentMode`, and backed-up original `agentMode`
 
 ### Presets
 

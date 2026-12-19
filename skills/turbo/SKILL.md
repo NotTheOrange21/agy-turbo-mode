@@ -2,9 +2,10 @@
 name: turbo
 description: >-
   Switch Turbo Mode presets (/turbo off|eco|fast|max|nuke), override the
-  maximum parallel subagent limit (/turbo limit N), or inspect status
-  (/turbo status). Use whenever the user invokes /turbo or asks to change
-  turbo mode or subagent concurrency limits.
+  maximum parallel subagent limit (/turbo limit N), switch display language
+  (/turbo lang en|zh), or inspect status (/turbo status). Use whenever the
+  user invokes /turbo or asks to change turbo mode, language, or subagent
+  concurrency limits.
 ---
 
 # Turbo Mode (`/turbo`)
@@ -38,6 +39,7 @@ via `run_command`:
 | `/turbo max` | `set max` |
 | `/turbo nuke` | `set nuke` |
 | `/turbo limit <N>` | `limit <N>` |
+| `/turbo lang <en\|zh>` | `lang <en\|zh>` |
 
 - **Windows PowerShell example**:
   `python "$env:USERPROFILE\.gemini\config\plugins\turbo-mode\scripts\turbo_ctl.py" set fast`
@@ -51,9 +53,10 @@ via `run_command`:
    If `run_command` fails with `PermissionError` because the terminal sandbox
    blocks writes to `~/.gemini/`, rerun that single `turbo_ctl.py` command
    with `BypassSandbox: true`.
-2. If the user passes an invalid mode or non-positive integer for `limit`, show
-   the valid forms (`/turbo <off|eco|fast|max|nuke>`, `/turbo limit <N>`,
-   `/turbo status`) and run `status` if helpful.
+2. If the user passes an invalid mode, language, or non-positive integer for
+   `limit`, show the valid forms (`/turbo <off|eco|fast|max|nuke>`,
+   `/turbo limit <N>`, `/turbo lang <en|zh>`, `/turbo status`) and run `status`
+   if helpful.
 3. Report the exact output concisely:
    - Current mode and subagent limit `N`
    - Current `agentMode` and backed-up original `agentMode`
