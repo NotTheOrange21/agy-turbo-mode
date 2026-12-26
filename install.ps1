@@ -34,7 +34,7 @@ function Get-CanonicalPath {
       if ($item -and $item.LinkType -and $item.Target) {
         $target = if ($item.Target -is [array]) { [string]$item.Target[0] } else { [string]$item.Target }
         if ($target) {
-          if ($target -match '^(\\\?\\|\\\?\?\\)([A-Za-z]:\\.*)$') {
+          if ($target -match '^(\\\\\?\\|\\\?\?\\)([A-Za-z]:\\.*)$') {
             $target = $Matches[2]
           }
           if (-not [System.IO.Path]::IsPathRooted($target)) {

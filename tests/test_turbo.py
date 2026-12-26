@@ -617,6 +617,9 @@ class TestTurboHook(IsolatedTurboTestCase):
             "/turbo nuke is dangerous",
             "/turbo fast vs eco",
             "/turbo-nuke burns quota?",
+            "/turbo-nuke limit 64 is too high",
+            "/turbo-nuke limit 64 burns quota?",
+            "/turbo-fast lang zh is confusing",
             "/turbo fast mode",
             "/turbo-eco 是什么",
             "/turbo-status 模式",
@@ -725,6 +728,30 @@ class TestTurboHook(IsolatedTurboTestCase):
         self.assertEqual(len(pruned), turbo_hook.MAX_HOOK_STATE_ENTRIES)
         self.assertNotIn("c-0", pruned)
         self.assertIn("c-249", pruned)
+
+    def test_install_ps1_extended_length_prefix_regex(self) -> None:
+        install_ps1 = REPO_ROOT / "install.ps1"
+        text = install_ps1.read_text(encoding="utf-8")
+        # Extract the exact single-quoted regex used to strip Windows \\?\ and \??\ prefixes.
+        marker = "if ($target -match '"
+        start = text.find(marker)
+        self.assertNotEqual(start, -1, "Extended-length prefix regex not found in install.ps1")
+        start += len(marker)
+        end = text.find("')", start)
+        self.assertNotEqual(end, -1, "Closing quote for regex not found in install.ps1")
+        pattern = text[start:end]
+
+        import re
+
+        for raw, expected in [
+            (r"\\?\C:\Users\dev\.gemini\config\plugins\turbo-mode", r"C:\Users\dev\.gemini\config\plugins\turbo-mode"),
+            (r"\??\C:\Users\dev\.gemini\config\plugins\turbo-mode", r"C:\Users\dev\.gemini\config\plugins\turbo-mode"),
+        ]:
+            with self.subTest(raw=raw):
+                m = re.match(pattern, raw)
+                self.assertIsNotNone(m, f"Pattern {pattern!r} failed to match {raw!r}")
+                assert m is not None
+                self.assertEqual(m.group(2), expected)
 
 
 if __name__ == "__main__":

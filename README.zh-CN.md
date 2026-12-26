@@ -1,5 +1,8 @@
 # turbo-mode（适用于 Antigravity / `agy`）
 
+[![CI](https://github.com/NotTheOrange21/agy-turbo-mode/actions/workflows/ci.yml/badge.svg)](https://github.com/NotTheOrange21/agy-turbo-mode/actions/workflows/ci.yml)
+[![Release v1.0.0](https://img.shields.io/github/v/release/NotTheOrange21/agy-turbo-mode)](https://github.com/NotTheOrange21/agy-turbo-mode/releases/tag/v1.0.0)
+
 [English](./README.md) | **简体中文**
 
 一个本地可开关的 Antigravity（`agy`）插件，通过 `/turbo` 斜杠命令切换子 Agent 并发预设与 `agy` CLI `agentMode`，自动备份并无损还原原始 `agentMode`，且绝不修改你的全局 `AGENTS.md` / `GEMINI.md`。
@@ -124,3 +127,20 @@ agy plugin validate --strict "$HOME/.gemini/config/plugins/turbo-mode"
   ```bash
   python3 "$HOME/.gemini/config/plugins/turbo-mode/scripts/turbo_ctl.py" set off && rm -rf "$HOME/.gemini/config/plugins/turbo-mode"
   ```
+
+---
+
+## 测试与校验
+
+插件内置零依赖的 `unittest` 测试套件（`tests/test_turbo.py`），所有状态、规则和设置文件均隔离在临时目录中，不会触碰本机 `~/.gemini`；同时通过 `.github/workflows/ci.yml` 在 Ubuntu 与 Windows 上自动运行 CI。
+
+- **运行单元测试**：
+  ```bash
+  python -B -m unittest discover -s tests -v
+  ```
+  （macOS / Linux 上如无 `python`，请替换为 `python3`。）
+- **校验清单文件**：
+  ```bash
+  python -B -c "import json, pathlib; p = json.loads(pathlib.Path('plugin.json').read_text(encoding='utf-8')); h = json.loads(pathlib.Path('hooks.json').read_text(encoding='utf-8')); assert p.get('name') == 'turbo-mode' and 'turbo-mode-sync' in h; print('JSON OK')"
+  ```
+- **检查安装脚本语法**：`bash -n install.sh`（macOS / Linux）或在 Windows PowerShell 中对 `install.ps1` 执行 AST 解析检查。
