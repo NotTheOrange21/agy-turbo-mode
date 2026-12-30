@@ -1,5 +1,7 @@
 # turbo-mode (for Antigravity / `agy`)
 
+[![CI](https://github.com/NotTheOrange21/agy-turbo-mode/actions/workflows/ci.yml/badge.svg)](https://github.com/NotTheOrange21/agy-turbo-mode/actions/workflows/ci.yml)
+
 **English** | [简体中文](./README.zh-CN.md)
 
 A local, toggleable Antigravity (`agy`) plugin that provides `/turbo` slash commands to switch subagent parallelism presets and `agy` CLI `agentMode`, while losslessly backing up and restoring your original `agentMode` and keeping your global `AGENTS.md` / `GEMINI.md` untouched.
@@ -124,3 +126,20 @@ Restores original `agy` CLI `agentMode` first, and deletes the plugin directory 
   ```bash
   python3 "$HOME/.gemini/config/plugins/turbo-mode/scripts/turbo_ctl.py" set off && rm -rf "$HOME/.gemini/config/plugins/turbo-mode"
   ```
+
+---
+
+## Testing
+
+The plugin includes a zero-dependency `unittest` suite (`tests/test_turbo.py`) that isolates all state, rules, and settings inside temporary directories, plus cross-platform CI on Ubuntu and Windows (`.github/workflows/ci.yml`).
+
+- **Run unit tests**:
+  ```bash
+  python -B -m unittest discover -s tests -v
+  ```
+  (On macOS / Linux, replace `python` with `python3` if needed.)
+- **Validate manifests**:
+  ```bash
+  python -B -c "import json, pathlib; p = json.loads(pathlib.Path('plugin.json').read_text(encoding='utf-8')); h = json.loads(pathlib.Path('hooks.json').read_text(encoding='utf-8')); assert p.get('name') == 'turbo-mode' and 'turbo-mode-sync' in h; print('JSON OK')"
+  ```
+- **Check installer syntax**: `bash -n install.sh` (macOS / Linux) or PowerShell AST parsing for `install.ps1` (Windows).

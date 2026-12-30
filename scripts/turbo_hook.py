@@ -449,7 +449,9 @@ def run_turbo_command(
             if t1 == "limit":
                 if len(tokens) == 3 and subcmd != "off":
                     cmd_tokens = [subcmd, "limit", tokens[2]]
-                elif len(tokens) > 3 and subcmd != "off" and not _looks_like_prose(" ".join(tokens[3:])):
+                elif len(tokens) > 3 and subcmd != "off":
+                    if _looks_like_prose(" ".join(tokens[3:])):
+                        return None
                     cmd_tokens = [subcmd, "limit", tokens[2]]
                     has_trailing_prompt = True
                 else:
@@ -457,7 +459,9 @@ def run_turbo_command(
             elif t1 == "lang":
                 if len(tokens) == 3:
                     cmd_tokens = [subcmd, "lang", tokens[2]]
-                elif len(tokens) > 3 and not _looks_like_prose(" ".join(tokens[3:])):
+                elif len(tokens) > 3:
+                    if _looks_like_prose(" ".join(tokens[3:])):
+                        return None
                     cmd_tokens = [subcmd, "lang", tokens[2]]
                     has_trailing_prompt = True
                 else:
