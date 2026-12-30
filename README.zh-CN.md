@@ -1,7 +1,6 @@
 # turbo-mode（适用于 Antigravity / `agy`）
 
 [![CI](https://github.com/NotTheOrange21/agy-turbo-mode/actions/workflows/ci.yml/badge.svg)](https://github.com/NotTheOrange21/agy-turbo-mode/actions/workflows/ci.yml)
-[![Release v1.0.0](https://img.shields.io/github/v/release/NotTheOrange21/agy-turbo-mode)](https://github.com/NotTheOrange21/agy-turbo-mode/releases/tag/v1.0.0)
 
 [English](./README.md) | **简体中文**
 
